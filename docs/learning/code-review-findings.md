@@ -131,3 +131,27 @@ Use `main().catch(...).finally(...)`, and keep exactly one `$disconnect()` call 
 4. Add malformed JSON handling.
 5. Complete the required architecture and learning docs.
 6. Improve decision UI so reviewers provide real rejection and flagging context.
+
+## Status in the current code (re-checked against this clone)
+
+The review above is dated 2026-04-20 and describes an earlier state of the code; its line numbers no longer match. Re-reading the current source gives this status:
+
+| Finding | Status now | Evidence |
+|---|---|---|
+| Critical - auth forged from headers | **Fixed, but replaced by a new gap.** No `x-user-*` header is read anywhere in `src/`; identity comes from an HMAC-signed cookie (`src/lib/auth/session.ts:62-94`, `:143-152`). However `POST /api/session` mints that cookie for any requested role without a credential (`src/app/api/session/route.ts:34-50`), and the signing secret falls back to a constant (`session.ts:32`). |
+| High - typecheck/tests cannot run | Fixed: `package.json` now has a `devDependencies` block alongside the `typecheck` and `test` scripts. |
+| High - docs missing | Fixed: `docs/architecture/` and `docs/learning/` contain the required files. |
+| High - posting decision race | Fixed: the read and transition check moved inside `runInTransaction` (`src/services/postingService.ts:100-106`) and the update is conditional on the expected status (`src/repositories/postingRepository.ts:151-167`); a lost race returns `409`. Moderation-case resolution uses the same pattern (`src/repositories/moderationCaseRepository.ts:128-140`). |
+| Medium - malformed JSON returns 500 | Fixed: `readJsonBody()` throws `AppError(400, "INVALID_JSON")` (`src/lib/http/body.ts:17-24`) and every body-reading route uses it. |
+| Medium - hard-coded decision reasons in the UI | **Still present**: approve, reject and flag buttons send canned text (`src/components/dashboard/PostingQueue.tsx:117`, `:130`, `:146-147`). |
+| Medium - saved-search re-read by id only | Fixed: the post-update read is `findFirstOrThrow({ where: { id, ownerId } })` (`src/repositories/savedSearchRepository.ts:96-100`). |
+| Low - seed double disconnect | Fixed: one `$disconnect()` in `.finally` (`prisma/seed.ts:148-155`). |
+
+## Additional findings from the re-check
+
+- **High - unauthenticated role minting.** See the first row above. Any caller can become `ADMIN` with one request.
+- **Medium - signed cookies never expire server-side.** The payload has no `exp` (`src/lib/auth/session.ts:96-106`); `Max-Age=28800` (`:115`) is advisory to the browser only. The cookie's user id is never checked against the `User` table.
+- **Medium - posting and moderation-case lifecycles are not linked.** Resolving a case leaves the posting `FLAGGED` (`src/services/moderationService.ts:40-67` writes only the case and the audit), and approving or rejecting a `FLAGGED` posting leaves its case `OPEN` (`src/services/postingService.ts:126-134` only creates cases on `FLAG`).
+- **Low - an unknown `companyId` becomes a 500.** `createPostingSchema` checks only that it is a UUID (`src/lib/validation/postingSchemas.ts:36`); the foreign-key failure from Prisma is an unknown error mapped to the generic 500 (`src/lib/http/errors.ts:83-93`).
+- **Low - unused surface.** `audit.read` (`src/lib/auth/roles.ts:27`) and the saved-search `moderationStatus` filter (`src/lib/validation/savedSearchSchemas.ts:24`) have no consumers.
+- **Low - the repository raises an HTTP-flavoured error.** `resolveCase()` throws `InvalidStateTransitionError` itself (`src/repositories/moderationCaseRepository.ts:138-140`), while `updatePostingDecision()` returns `null` and lets the service decide. Pick one convention.
